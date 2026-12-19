@@ -122,3 +122,13 @@ details summary { cursor: pointer; color: var(--ciano); font-size: 13px; margin-
 #avisoWinfsp span { flex: 1 1 320px; }
 #listaPastas .conv { cursor: default; }
 #listaPastas button { padding: 6px 12px; font-size: 12px; }
+
+/* biblioteca */
+.bib-lista { max-height: 420px; }
+.bib-item { cursor: default; }
+.bib-item .fav { padding: 4px 10px; color: var(--amarelo); font-size: 16px; }
+.bib-item .abrir { padding: 6px 12px; font-size: 12px; }
+.categorias { display: flex; flex-direction: column; gap: 10px; }
+.categoria { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; font-size: 13px; }
+.categoria .tag { color: var(--suave); }
+.categoria .barra { grid-column: 1 / -1; height: 6px; }

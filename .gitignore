@@ -7,6 +7,8 @@ dist/
 src/chave-api.dat
 dados/
 TeleDisco-dados/
+TOP-SDD-dados/
+dados/backups/
 
 # binários de apoio (baixar: veja "Compilar a partir do código" no README)
 vendor/rclone.exe

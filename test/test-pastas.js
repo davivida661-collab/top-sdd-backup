@@ -86,10 +86,14 @@ function req(port, method, p, body, headers = {}) {
   assert.ok(pa.entrada('/Imagens'));
   console.log('OK: renomear a pasta renomeia o canal');
 
-  // 4) apagar arquivo dentro da pasta apaga a mensagem do canal
+  // 4) apagar arquivo dentro da pasta vai para a lixeira; apagar na lixeira apaga no canal
   await req(port, 'DELETE', '/Imagens/b.jpg');
-  assert.strictEqual(canalFotos.msgs.size, 3);
-  console.log('OK: apagar arquivo apaga no canal');
+  assert.strictEqual(canalFotos.msgs.size, 4, 'lixeira preserva a mensagem');
+  const naLixeira = index.descendentes('/TOP-SDD Lixeira').find((n) => n.type === 'file');
+  assert.ok(naLixeira && naLixeira.path.endsWith('/Imagens/b.jpg'));
+  await req(port, 'DELETE', naLixeira.path);
+  assert.strictEqual(canalFotos.msgs.size, 3, 'apagar na lixeira apaga a mensagem do canal');
+  console.log('OK: apagar vai para a lixeira e esvaziar apaga no canal');
 
   // 5) canal criado pelo celular vira pasta; envios do celular aparecem
   const cel = tg.novoCanal('Meus backup de fotos');

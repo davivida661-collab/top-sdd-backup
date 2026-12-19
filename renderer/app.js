@@ -1,4 +1,4 @@
-// Interface do Xerife TeleDisco (sem Node: só window.api via preload)
+// Interface do TOP-SDD (sem Node: só window.api via preload)
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 let estado = null;
@@ -8,7 +8,7 @@ let qrPedido = false;
 
 const fmt = (b) => {
   if (!b) return '0 B';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB'];
   const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
   return (b / 1024 ** i).toFixed(i ? 1 : 0).replace('.', ',') + ' ' + u[i];
 };
@@ -61,16 +61,16 @@ function render(s) {
     if (s.status === 'aguardando-qr') qrPedido = true;
   } else {
     qrPedido = false;
-    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
+    mostrar({ unidade: 'telaUnidade', biblioteca: 'telaBiblioteca', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
     renderSync(s.sync);
   }
 
   // painel da unidade
   const m = s.mounted;
   $('disco').classList.toggle('montado', !!m);
-  $('discoTitulo').textContent = m ? `TeleDisco (${m.letter}:)` : 'TeleDisco';
+  $('discoTitulo').textContent = m ? `TOP-SDD (${m.letter}:)` : 'TOP-SDD';
   $('discoSub').textContent = m ? 'Montado — abra pelo Explorador de Arquivos como um HD comum' : (logado ? 'Pronto para montar' : 'Desconectado');
-  $('discoUso').textContent = `${fmt(s.stats.bytes)} usados · espaço ilimitado`;
+  $('discoUso').textContent = `${fmt(s.stats.totalBytes ?? s.stats.bytes)} no Telegram · capacidade mostrada: 1 EB ∞`;
   $('btMontar').classList.toggle('oculto', !!m);
   $('btAbrir').classList.toggle('oculto', !m);
   $('btDesmontar').classList.toggle('oculto', !m);
@@ -87,6 +87,8 @@ function render(s) {
   $('nPastas').textContent = s.stats.dirs.toLocaleString('pt-BR');
   $('nUso').textContent = fmt(s.stats.bytes);
   $('nModo').textContent = m ? (m.mode === 'rclone' ? 'Completo' : 'Nativo') : '—';
+  $('nLixeira').textContent = (s.stats.lixeira?.files || 0).toLocaleString('pt-BR');
+  $('nVersoes').textContent = (s.stats.versoes?.files || 0).toLocaleString('pt-BR');
   $('avisoWinfsp').classList.toggle('oculto', s.winfsp);
   if (s.channel) $('nomeCanal').textContent = s.channel.title;
   const mi = s.miniaturas;
@@ -107,7 +109,10 @@ function render(s) {
       el.innerHTML = `<span class="tipo"></span><span class="nome"></span><span></span><div class="barra"><i style="width:${pct.toFixed(1)}%"></i></div>`;
       el.children[0].textContent = a.type;
       el.children[1].textContent = a.name;
-      el.children[2].textContent = a.total ? `${fmt(a.done)} / ${fmt(a.total)}` : fmt(a.done);
+      const seg = Math.max(1, (Date.now() - (a.started || Date.now())) / 1000);
+      const vel = a.done / seg;
+      const eta = a.total && vel > 0 && a.done < a.total ? ` · faltam ~${Math.ceil((a.total - a.done) / vel)}s` : '';
+      el.children[2].textContent = (a.total ? `${fmt(a.done)} / ${fmt(a.total)}` : fmt(a.done)) + (vel > 0 ? ` · ${fmt(vel)}/s${eta}` : '');
       at.appendChild(el);
     }
   }
@@ -123,6 +128,7 @@ document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', asy
   telaAtual = b.dataset.tela;
   if (telaAtual === 'opcoes') carregarOpcoes();
   if (telaAtual === 'sync' && !conversas) carregarConversas();
+  if (telaAtual === 'biblioteca' && !bibliotecaCarregada) carregarBiblioteca();
   if (estado) render(estado);
 }));
 
@@ -194,6 +200,10 @@ async function carregarOpcoes() {
   $('optAutoStart').checked = o.autoStart;
   $('optCache').value = o.cacheSizeGB;
   $('optMiniaturas').checked = o.miniaturas;
+  $('optLixeira').checked = o.lixeira !== false;
+  $('optVersoes').checked = o.versoes !== false;
+  $('optVelocidade').value = o.velocidade || 'equilibrado';
+  $('optParte').value = String(o.parteGB || 1.9);
   document.querySelectorAll('input[name=modoEnvio]').forEach((r) => { r.checked = r.value === o.modoEnvio; });
   const sel = $('optPrevias');
   if (![...sel.options].some((x) => Number(x.value) === o.cachePreviasMB)) sel.add(new Option(`${o.cachePreviasMB} MB`, String(o.cachePreviasMB)));
@@ -208,7 +218,7 @@ $('btPastaCache').onclick = async () => {
 };
 $('btPastaPadrao').onclick = () => { pastaCacheEscolhida = ''; $('infoPastaCache').textContent = 'Pasta padrão (clique em Salvar)'; };
 $('btSalvarOpc').onclick = async () => {
-  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value) };
+  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value), lixeira: $('optLixeira').checked, versoes: $('optVersoes').checked, velocidade: $('optVelocidade').value, parteGB: Number($('optParte').value) };
   if (pastaCacheEscolhida !== undefined) o.pastaCache = pastaCacheEscolhida;
   const r = await chamar($('btSalvarOpc'), 'salvarOpcoes', o);
   if (!r) return;
@@ -352,6 +362,84 @@ $('btBuscar').onclick = async () => {
   const r = await chamar($('btBuscar'), 'buscarMudancas');
   if (r !== null) toast(r === true ? 'Mudanças do outro computador aplicadas.' : 'Já está tudo igual.');
 };
+
+
+// ---------- biblioteca ----------
+let bibliotecaCarregada = false;
+let bibTimer = null;
+async function carregarBiblioteca() {
+  const b = await chamar(null, 'biblioteca');
+  if (!b) return;
+  bibliotecaCarregada = true;
+  $('bibArquivos').textContent = b.arquivos.toLocaleString('pt-BR');
+  $('bibBytes').textContent = fmt(b.bytes);
+  $('bibFavoritos').textContent = b.favoritos.toLocaleString('pt-BR');
+  $('bibSaude').textContent = b.saude.ok ? 'OK ✓' : `${b.saude.totalProblemas} problema(s)`;
+  const cat = $('bibCategorias');
+  cat.innerHTML = '';
+  const maior = Math.max(1, ...b.categorias.map((c) => c.bytes));
+  for (const c of b.categorias) {
+    const row = document.createElement('div');
+    row.className = 'categoria';
+    row.innerHTML = '<span class="t"></span><span class="tag"></span><div class="barra"><i></i></div>';
+    row.querySelector('.t').textContent = c.nome;
+    row.querySelector('.tag').textContent = `${c.arquivos.toLocaleString('pt-BR')} arquivo(s) · ${fmt(c.bytes)}`;
+    row.querySelector('i').style.width = `${Math.max(2, (c.bytes / maior) * 100)}%`;
+    cat.appendChild(row);
+  }
+  if (!b.categorias.length) cat.innerHTML = '<p class="vazio">Nenhum arquivo ainda.</p>';
+  $('bibDuplicados').textContent = b.duplicados.length
+    ? `Possíveis duplicados: ${b.duplicados.length} grupo(s). Cópias que compartilham as mesmas mensagens já economizam ${fmt(b.economiaCompartilhada)} no Telegram.`
+    : `Nenhum duplicado óbvio encontrado. Cópias compartilhadas economizam ${fmt(b.economiaCompartilhada)} no Telegram.`;
+  buscarBiblioteca();
+}
+async function buscarBiblioteca() {
+  const r = await chamar(null, 'buscarBiblioteca', {
+    texto: $('bibTexto').value, categoria: $('bibCategoria').value,
+    ordenar: $('bibOrdem').value, favoritos: $('bibSoFavoritos').checked, limite: 200,
+  });
+  if (!r) return;
+  $('bibResumo').textContent = `${r.total.toLocaleString('pt-BR')} resultado(s)${r.total > r.itens.length ? ` — mostrando os primeiros ${r.itens.length}` : ''}`;
+  const lista = $('bibResultados');
+  lista.innerHTML = '';
+  if (!r.itens.length) { lista.innerHTML = '<p class="vazio">Nada encontrado com esses filtros.</p>'; return; }
+  for (const i of r.itens) {
+    const row = document.createElement('div');
+    row.className = 'conv bib-item';
+    row.innerHTML = '<button class="sec fav"></button><span class="t"></span><span class="tag"></span><button class="sec abrir">Abrir</button>';
+    const fav = row.querySelector('.fav');
+    fav.textContent = i.favorito ? '★' : '☆';
+    fav.title = i.favorito ? 'Tirar dos favoritos' : 'Favoritar';
+    fav.onclick = async () => { if (await chamar(fav, 'alternarFavorito', i.path)) { bibliotecaCarregada = false; carregarBiblioteca(); } };
+    row.querySelector('.t').textContent = i.path;
+    row.querySelector('.t').title = i.path;
+    row.querySelector('.tag').textContent = `${i.categoria} · ${fmt(i.size)}${i.cifrado ? ' · 🔒' : ''} · ${quando(i.mtime)}`;
+    row.querySelector('.abrir').onclick = async (e) => { await chamar(e.target, 'abrirArquivo', i.path); };
+    lista.appendChild(row);
+  }
+}
+$('btBibBuscar').onclick = () => buscarBiblioteca();
+$('btBibAtualizar').onclick = () => carregarBiblioteca();
+for (const id of ['bibCategoria', 'bibOrdem', 'bibSoFavoritos']) $(id).addEventListener('change', buscarBiblioteca);
+$('bibTexto').addEventListener('input', () => { clearTimeout(bibTimer); bibTimer = setTimeout(buscarBiblioteca, 350); });
+$('btInteligente').onclick = async () => {
+  const r = await chamar($('btInteligente'), 'reconstruirInteligente');
+  if (r) toast(`Pastas inteligentes prontas (${r.arquivos.toLocaleString('pt-BR')} arquivos), sem ocupar espaço extra.`);
+};
+$('btAbrirLixeira').onclick = () => chamar($('btAbrirLixeira'), 'abrirArquivo', '/TOP-SDD Lixeira');
+$('btAbrirVersoes').onclick = () => chamar($('btAbrirVersoes'), 'abrirArquivo', '/TOP-SDD Versões');
+$('btEsvaziarLixeira').onclick = async () => {
+  if (!confirm('Esvaziar a lixeira de vez? Os arquivos dela serão apagados do Telegram e não poderão ser recuperados.')) return;
+  const r = await chamar($('btEsvaziarLixeira'), 'esvaziarInterna', 'lixeira');
+  if (r) { toast(`Lixeira esvaziada (${r.apagados} arquivo(s)).`); carregarBiblioteca(); }
+};
+$('btEsvaziarVersoes').onclick = async () => {
+  if (!confirm('Apagar todas as versões antigas de vez?')) return;
+  const r = await chamar($('btEsvaziarVersoes'), 'esvaziarInterna', 'versoes');
+  if (r) { toast(`Versões apagadas (${r.apagados} arquivo(s)).`); carregarBiblioteca(); }
+};
+$('btExportarCsv').onclick = async () => { const r = await chamar($('btExportarCsv'), 'exportarCatalogo', 'csv'); if (r) toast('Catálogo CSV exportado.'); };
+$('btExportarJson').onclick = async () => { const r = await chamar($('btExportarJson'), 'exportarCatalogo', 'json'); if (r) toast('Catálogo JSON exportado.'); };
 
 api.aoMudarEstado(render);
 chamar(null, 'estado').then((s) => s && render(s));

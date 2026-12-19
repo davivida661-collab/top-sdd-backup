@@ -79,15 +79,15 @@ class Mounter {
 
   hasRclone() { return fs.existsSync(this.rclonePath); }
 
-  async mount({ letter, port, token, label, cacheSizeGB, comCache }) {
+  async mount({ letter, port, token, label, cacheSizeGB, comCache, velocidade }) {
     letter = String(letter || 'T').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1) || 'T';
     if (await driveExists(letter)) throw new Error(`A letra ${letter}: já está em uso. Escolha outra.`);
-    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB, comCache });
+    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB, comCache, velocidade });
     if (!winfspInstalled()) this.log('WinFsp não encontrado — usando modo nativo do Windows (limite de 50 MB por arquivo).');
     return this._mountNetUse({ letter, port });
   }
 
-  async _mountRclone({ letter, port, token, label, cacheSizeGB, comCache }) {
+  async _mountRclone({ letter, port, token, label, cacheSizeGB, comCache, velocidade }) {
     fs.mkdirSync(this.cacheDir, { recursive: true });
     const args = [
       'mount', ':webdav:', `${letter}:`,
@@ -96,19 +96,19 @@ class Mounter {
       '--webdav-vendor=other',
       // Padrão: envio direto (cache desligado). A cópia do Windows vai direto para o Telegram, sem gravar
       // nada no disco local. "Com cache" (opção) guarda cópias no disco e permite editar arquivos na unidade.
-      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s'] : ['--vfs-cache-mode=off']),
+      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=720h', '--vfs-write-back=3s'] : ['--vfs-cache-mode=off']),
       '--vfs-read-chunk-size=16M',
-      '--vfs-read-chunk-size-limit=256M',
+      '--vfs-read-chunk-size-limit=512M',
       '--buffer-size=1M', // ícones/miniaturas leem pouco: não puxar 16 MB adiantados de cada arquivo
       '--dir-cache-time=10s',
       '--poll-interval=0',
       '--timeout=2h',
       '--contimeout=30s',
       '--low-level-retries=20',
-      '--transfers=2',
+      `--transfers=${velocidade === 'maximo' ? 8 : velocidade === 'turbo' ? 4 : 2}`,
       `--cache-dir=${this.cacheDir}`,
-      `--volname=${label || 'TeleDisco'}`,
-      '-o', 'FileSystemName=TeleDisco',
+      `--volname=${label || 'TOP-SDD'}`,
+      '-o', 'FileSystemName=TOP-SDD',
       '--log-level=NOTICE',
       '--no-checksum',
       `--config=${this._emptyConf()}`,

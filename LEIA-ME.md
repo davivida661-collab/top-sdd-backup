@@ -1,4 +1,4 @@
-# Xerife TeleDisco — notas de desenvolvimento (v0.10.0 beta)
+# TOP-SDD — notas de desenvolvimento (v1.0.0)
 
 Visão geral, download, prints e como compilar: veja o [README.md](README.md).
 
@@ -10,17 +10,19 @@ Visão geral, download, prints e como compilar: veja o [README.md](README.md).
   `node build/definir-chave.js <api_id> <api_hash>`. Nunca usar chaves de apps oficiais do Telegram.
 - Nenhum dado pessoal no app publicado: exemplos de telefone sempre `+55 00 00000-0000`.
 - `vendor/rclone.exe` e `vendor/winfsp.msi` vão embutidos no .exe, mas não ficam no git.
-- Dados do app: instalado → `%APPDATA%\xerife-teledisco\dados`; portátil → `TeleDisco-dados` ao lado do .exe
+- Dados do app: instalado → pasta de dados do TOP-SDD; portátil → `TOP-SDD-dados` ao lado do .exe. Na primeira abertura, login/índice do TeleDisco antigo são migrados e o canal antigo é renomeado para TOP-SDD. Marcas e nome interno do índice antigos são mantidos para compatibilidade.
   (`registro.log` ali ajuda no diagnóstico).
 
 ## Comandos
 
 - `rodar.bat` — modo desenvolvimento
 - `npm test` — testes (sync, pastas, login/cache, ícones e unidade real com armazenamento falso; esse último precisa do WinFsp)
-- `build.bat` — gera `dist\Xerife-TeleDisco-<versão>-instalador.exe` e `-portatil.exe`
+- `build.bat` — gera `dist\TOP-SDD-<versão>-instalador.exe` e `-portatil.exe`
 - `publicar-github.ps1` — envia código + Release com os dois .exe (nomes fixos para o link "latest")
 
 ## Histórico
+
+- **1.0.0 TOP-SDD** (18/12/2026) — rebrand de xerife-teledisco para top-sdd com migração de dados/canal/índice; capacidade mostrada de 1 PB para 1 EB; lixeira recuperável; versões infinitas ao substituir; Biblioteca ∞ com busca/favoritos/categorias/duplicados/saúde/catálogo CSV-JSON; pastas inteligentes sem espaço extra; velocidade Equilibrado/Turbo/Máximo; partes de 3,9 GB opcionais para Premium; limites de cache/sincronização ampliados; índice com .bak e snapshots locais; velocidade/ETA nas transferências; testes novos em `test/test-top-sdd.js` e CI.
 
 - **0.10.0 beta** (06/12/2026) — **envio direto**: rclone com `--vfs-cache-mode=off` (testado: Explorador, copy, robocopy, Copy-Item e CopyFileEx funcionam; "minimal" grava tudo no disco porque o Windows abre para leitura+escrita) e o servidor manda o PUT em fluxo para o Telegram (`novoEnvio` em `telegram.js`: SaveFilePart/SaveBigFilePart de 512 KB, 6 em paralelo, sem arquivo temporário; sem Content-Length usa `-1` até o último pedaço). Opção "Com cache no disco" (modo antigo, full) com tamanho e **pasta do cache** escolhíveis; cache de carregamento com tamanho escolhível (0 a 10 GB). **Criptografia opcional** (`src/cifra.js`): AES-256-CTR por arquivo, chave-mestra embrulhada pela senha (scrypt + GCM) em `meta.cifra` do índice, chave guardada no PC via DPAPI (`chaveCifra`); nome no Telegram aleatório `.tdc` e legenda `🔒`. **Agenda da sincronização**: intervalo (5 min a 24 h) ou horário fixo diário. Login salvo mais robusto: segredo que falha ao decifrar é preservado no arquivo, `config.json.bak`, e cifra local AES-GCM se o DPAPI faltar. Aviso de versão de testes no app, README e release. Teste novo `test-envio-cifra.js`.
 - **0.9.3** (04/12/2026) — lista "Pastas = canais privados" com nome e status alinhados (CSS `.conv` em `div`). Publicação no GitHub: README com prints, LICENCA.txt, licença do rclone em `vendor/`.

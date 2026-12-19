@@ -5,7 +5,9 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { IndexStore } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
-const { DriveServer } = require('./webdav');
+const { DriveServer, CAPACIDADE } = require('./webdav');
+const biblioteca = require('./biblioteca');
+const { PASTA_LIXEIRA, PASTA_VERSOES, PASTA_INTELIGENTE } = require('./index-store');
 const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
@@ -47,7 +49,7 @@ class Engine {
     this.logLines = [];
     this.log = (...a) => {
       const line = `[${new Date().toLocaleTimeString('pt-BR')}] ` + a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ');
-      this.logLines.push(line); if (this.logLines.length > 300) this.logLines.shift();
+      this.logLines.push(line); if (this.logLines.length > 2000) this.logLines.shift();
       if (log) log(line);
       this._emit();
     };
@@ -88,6 +90,11 @@ class Engine {
       mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode } : null,
       letter: this.config.letter || 'T',
       cacheSizeGB: this.config.cacheSizeGB || 10,
+      capacidade: CAPACIDADE,
+      lixeira: this.config.lixeira !== false,
+      versoes: this.config.versoes !== false,
+      velocidade: ['turbo', 'maximo'].includes(this.config.velocidade) ? this.config.velocidade : 'equilibrado',
+      parteGB: this._parteGB(),
       modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : 'direto',
       pastaCache: this._pastaCache(),
       cachePreviasMB: this._limitePrevias(),
@@ -97,7 +104,7 @@ class Engine {
       rclone: this.mounter.hasRclone(),
       stats: s,
       activity: this._atividadeVisivel(),
-      log: this.logLines.slice(-80),
+      log: this.logLines.slice(-300),
       dataDir: this.dataDir,
       sync: this._syncInfo(),
       previas: this.tg && this.tg.previas ? this.tg.previas.info() : null,
@@ -120,7 +127,7 @@ class Engine {
     const k = this._api();
     if (!k) throw new Error('Chave do app não configurada.');
     const lim = this._limitePrevias();
-    this.tg = new TelegramStorage({ apiId: k.apiId, apiHash: k.apiHash, session: session === undefined ? this.config.session : session, log: this.log, cacheDir: lim > 0 ? path.join(this._pastaCache(), 'previas') : null });
+    this.tg = new TelegramStorage({ apiId: k.apiId, apiHash: k.apiHash, session: session === undefined ? this.config.session : session, log: this.log, velocidade: this.config.velocidade, cacheDir: lim > 0 ? path.join(this._pastaCache(), 'previas') : null });
     if (this.tg.previas) this.tg.previas.limite = lim * 1024 * 1024;
     this._carregarChave();
   }
@@ -327,7 +334,7 @@ class Engine {
     const ch = await comTempo(this.tg.ensureChannel(this.config.channel), 60000);
     if (ch.created) this.log('Canal privado criado:', ch.title);
     else this.log('Usando canal:', ch.title || this.config.channel?.title);
-    this.config.channel = { id: ch.id, hash: ch.hash, title: ch.title || this.config.channel?.title || 'Xerife TeleDisco' };
+    this.config.channel = { id: ch.id, hash: ch.hash, title: ch.title || this.config.channel?.title || 'TOP-SDD' };
     this.saveConfig(this.config);
     await this._loadIndex(ch.created);
     this._carregarChave();
@@ -423,7 +430,7 @@ class Engine {
     return lista;
   }
 
-  _intervaloSync() { return Math.max(5, Math.min(24 * 60, Number(this.config.syncIntervaloMin) || 15)); }
+  _intervaloSync() { return Math.max(1, Math.min(7 * 24 * 60, Number(this.config.syncIntervaloMin) || 15)); }
 
   /** Quando será a próxima sincronização automática (ms), ou null se desligada. */
   _proximaSync() {
@@ -441,7 +448,7 @@ class Engine {
 
   salvarSync({ conversas, auto, modo, intervaloMin, horario }) {
     if (modo !== undefined) this.config.syncModo = modo === 'horario' ? 'horario' : 'intervalo';
-    if (intervaloMin !== undefined) this.config.syncIntervaloMin = Math.max(5, Math.min(24 * 60, Number(intervaloMin) || 15));
+    if (intervaloMin !== undefined) this.config.syncIntervaloMin = Math.max(1, Math.min(7 * 24 * 60, Number(intervaloMin) || 15));
     if (horario !== undefined && /^\d{1,2}:\d{2}$/.test(String(horario))) this.config.syncHorario = String(horario).padStart(5, '0');
     if (modo !== undefined || intervaloMin !== undefined || horario !== undefined) this.saveConfig(this.config);
     const meta = this.index.meta;
@@ -530,7 +537,7 @@ class Engine {
     return this._syncInfo();
   }
 
-  /** Apaga do Telegram as mensagens que nenhum arquivo usa mais (só nos canais do TeleDisco). */
+  /** Apaga do Telegram as mensagens que nenhum arquivo usa mais (só nos canais do TOP-SDD). */
   async apagarOrfas(partes) { if (this.server && partes && partes.length) await this.server._deleteOrphans(partes); }
 
   _pararTimers() {
@@ -544,6 +551,8 @@ class Engine {
     const pa = this.pastas;
     this.server = new DriveServer({
       index: this.index, storage: this.tg, token: this.token, log: this.log, onActivity: () => this._emit(),
+      partSize: Math.round(this._parteGB() * 1024 * 1024 * 1024),
+      lixeira: this.config.lixeira !== false, versoes: this.config.versoes !== false,
       ganchos: { chaveCifra: () => (this.config.cifrar && this.tg && this.tg.chave) || null, podeAbrirCifrado: () => !!(this.tg && this.tg.chave), canalPara: (p) => pa.canalPara(p), aoCriarPasta: (p) => pa.aoCriarPasta(p), aoMover: (a, b, c) => pa.aoMover(a, b, c), antesDeApagar: (p) => pa.antesDeApagar(p), aoListar: (arqs) => { if (this.tg) this.tg.preaquecer(arqs); this.miniaturas.priorizar(arqs); } },
     });
     await this.server.listen(0);
@@ -560,7 +569,7 @@ class Engine {
       const pref = this.config.letter || 'T';
       if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
     }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TeleDisco', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
+    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TOP-SDD', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache', velocidade: this.config.velocidade });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
@@ -613,16 +622,52 @@ class Engine {
   }
 
   setCacheSize(gb) {
-    this.config.cacheSizeGB = Math.max(1, Math.min(500, Number(gb) || 10));
+    this.config.cacheSizeGB = Math.max(1, Math.min(100000, Number(gb) || 10));
     this.saveConfig(this.config);
     this._emit();
   }
+
+  /** Tamanho de cada parte enviada ao Telegram: 1,9 GB (padrão) ou 3,9 GB (só Telegram Premium). */
+  _parteGB() { return Number(this.config.parteGB) >= 3.9 ? 3.9 : 1.9; }
+
+  // ---------- Biblioteca TOP-SDD ----------
+  biblioteca() {
+    return {
+      ...biblioteca.analisar(this.index),
+      stats: this.index.stats(),
+      capacidade: CAPACIDADE,
+      saude: biblioteca.verificar(this.index),
+    };
+  }
+  buscarBiblioteca(opcoes) { return biblioteca.buscar(this.index, opcoes || {}); }
+  alternarFavorito(p) { const r = biblioteca.alternarFavorito(this.index, p); this._emit(); return r; }
+  async reconstruirInteligente() {
+    const r = biblioteca.reconstruirInteligente(this.index);
+    await this.apagarOrfas(r.removidas);
+    this.log(`Pastas inteligentes refeitas em ${PASTA_INTELIGENTE} (${r.arquivos} arquivos, sem ocupar espaço extra).`);
+    this._emit();
+    return { arquivos: r.arquivos };
+  }
+  /** Esvazia a lixeira ou as versões de vez (apaga do Telegram o que ninguém mais usa). */
+  async esvaziarInterna(tipo) {
+    const raiz = tipo === 'versoes' ? PASTA_VERSOES : PASTA_LIXEIRA;
+    if (!this.index.get(raiz)) return { apagados: 0 };
+    const antes = this.index.stats();
+    const removidas = this.index.remove(raiz);
+    await this.apagarOrfas(removidas);
+    const n = tipo === 'versoes' ? antes.versoes.files : antes.lixeira.files;
+    this.log(`${tipo === 'versoes' ? 'Versões antigas' : 'Lixeira'} esvaziada (${n} arquivo(s) apagados de vez).`);
+    this._emit();
+    return { apagados: n };
+  }
+  catalogo(formato) { return biblioteca.catalogo(this.index, formato); }
+  verificar() { return biblioteca.verificar(this.index); }
 
   /**
    * Opções de cache/envio. Devolve true se a unidade precisa ser remontada para valer.
    * modoEnvio: 'direto' (padrão, nada no disco) | 'cache' (cópia rápida, guarda no disco).
    */
-  setOpcoesCache({ modoEnvio, cachePreviasMB, pastaCache }) {
+  setOpcoesCache({ modoEnvio, cachePreviasMB, pastaCache, lixeira, versoes, velocidade, parteGB }) {
     let remontar = false;
     if (modoEnvio !== undefined) {
       const m = modoEnvio === 'cache' ? 'cache' : 'direto';
@@ -641,8 +686,20 @@ class Engine {
       }
     }
     if (cachePreviasMB !== undefined) {
-      this.config.cachePreviasMB = Math.max(0, Math.min(100 * 1024, Math.round(Number(cachePreviasMB) || 0)));
+      this.config.cachePreviasMB = Math.max(0, Math.min(10 * 1024 * 1024, Math.round(Number(cachePreviasMB) || 0)));
       this._trocarPrevias = true;
+    }
+    if (lixeira !== undefined) { this.config.lixeira = !!lixeira; if (this.server) this.server.lixeira = !!lixeira; }
+    if (versoes !== undefined) { this.config.versoes = !!versoes; if (this.server) this.server.versoes = !!versoes; }
+    if (parteGB !== undefined) {
+      this.config.parteGB = Number(parteGB) >= 3.9 ? 3.9 : 1.9;
+      if (this.server) this.server.partSize = Math.round(this._parteGB() * 1024 * 1024 * 1024);
+    }
+    if (velocidade !== undefined) {
+      const v = ['turbo', 'maximo'].includes(velocidade) ? velocidade : 'equilibrado';
+      if (this.config.velocidade !== v) remontar = true; // transferências do rclone mudam na remontagem
+      this.config.velocidade = v;
+      if (this.tg) this.tg.setVelocidade(v);
     }
     this.saveConfig(this.config);
     if (this._trocarPrevias && this.tg) {
@@ -665,6 +722,18 @@ class Engine {
     this._backupTimer = setTimeout(() => this.backupNow().catch((e) => this.log('Falha no backup do índice:', e.message)), 30000);
   }
 
+  /** Cópia local do índice em dados/backups (últimas 50), além do backup no canal. */
+  _snapshotLocal(json) {
+    try {
+      const dir = path.join(this.dataDir, 'backups');
+      fs.mkdirSync(dir, { recursive: true });
+      const nome = `indice-rev${json.rev}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      fs.writeFileSync(path.join(dir, nome), JSON.stringify(json));
+      const antigos = fs.readdirSync(dir).filter((f) => f.startsWith('indice-') && f.endsWith('.json')).sort();
+      for (const f of antigos.slice(0, Math.max(0, antigos.length - 50))) fs.rmSync(path.join(dir, f), { force: true });
+    } catch {}
+  }
+
   backupNow() {
     if (!this.tg || !this.tg.peer || this._backingUp) return Promise.resolve();
     this._backingUp = true;
@@ -676,6 +745,7 @@ class Engine {
       } catch (e) { this.log('Não consegui conferir o índice do canal:', e.message); }
       const old = this.config.lastBackupMsgId;
       const json = this.index.toJSON();
+      this._snapshotLocal(json);
       const id = await this.tg.backupIndex(json);
       clearTimeout(this._backupTimer); this._backupTimer = null;
       this.config.lastBackupMsgId = id;
@@ -693,6 +763,8 @@ class Engine {
     if (this.tg) this.tg.chave = null;
     this.saveConfig(this.config);
     try { fs.rmSync(path.join(this.dataDir, 'indice.json'), { force: true }); } catch {}
+    try { fs.rmSync(path.join(this.dataDir, 'indice.json.bak'), { force: true }); } catch {}
+    try { fs.rmSync(path.join(this.dataDir, 'backups'), { recursive: true, force: true }); } catch {}
     try { fs.rmSync(this._arqBase(), { force: true }); } catch {}
     this.index._reset();
     this.user = null; this.status = 'desconectado';

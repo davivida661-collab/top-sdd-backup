@@ -10,12 +10,12 @@ const { keyOf } = require('./index-store');
 const PASTA_RAIZ = '/Telegram';
 
 const CATEGORIAS = [
-  ['Fotos', /^(jpe?g|png|gif|webp|bmp|heic|heif|tiff?|svg|ico|raw|cr2|nef|dng|psd)$/],
-  ['Vídeos', /^(mp4|mkv|avi|mov|wmv|flv|webm|m4v|3gp|ts|mts|m2ts|mpe?g|vob)$/],
-  ['Músicas', /^(mp3|wav|flac|aac|ogg|oga|opus|m4a|wma|aiff?|mid|midi)$/],
-  ['Documentos', /^(pdf|docx?|xlsx?|xlsm|pptx?|txt|rtf|odt|ods|odp|csv|epub|mobi|azw3?|md|json|xml|html?|srt|ass)$/],
-  ['Programas', /^(exe|msi|msix|appx|apk|apks|xapk|apkm|aab|dmg|pkg|deb|rpm|appimage|bat|cmd|ps1|jar|sh|reg)$/],
-  ['Compactados', /^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|cab)$/],
+  ['Fotos', /^(jpe?g|png|gif|webp|bmp|heic|heif|avif|jxl|tiff?|svg|ico|raw|cr2|cr3|nef|arw|dng|psd|ai|sketch|fig)$/],
+  ['Vídeos', /^(mp4|mkv|avi|mov|wmv|flv|webm|m4v|3gp|ts|mts|m2ts|mpe?g|vob|ogv|rmvb|asf)$/],
+  ['Músicas', /^(mp3|wav|flac|aac|ogg|oga|opus|m4a|m4b|wma|aiff?|mid|midi|amr|ape|dsd)$/],
+  ['Documentos', /^(pdf|docx?|xlsx?|xlsm|pptx?|txt|rtf|odt|ods|odp|csv|tsv|epub|mobi|azw3?|cbz|cbr|md|json|xml|html?|srt|ass|log|ini|ya?ml|toml)$/],
+  ['Programas', /^(exe|msi|msix|appx|apk|apks|xapk|apkm|aab|ipa|dmg|pkg|deb|rpm|appimage|flatpak|snap|bat|cmd|ps1|jar|sh|reg|dll|sys)$/],
+  ['Compactados', /^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|lz4|iso|img|cab|arj|lzh|ace)$/],
 ];
 
 function categoria(nome, mime) {
@@ -115,6 +115,15 @@ function mesclarMeta(base, local, remoto) {
       porCanal.set(id, !atual || (e.at || 0) >= (atual.at || 0) ? { ...e, lastId } : { ...atual, lastId });
     }
   }
+  // favoritos: junta os dois computadores, vale a marcação mais recente de cada arquivo
+  const favoritos = {};
+  for (const lado of [base?.favoritos, remoto?.favoritos, local?.favoritos]) {
+    for (const [k, f] of Object.entries(lado || {})) {
+      if (!f) continue;
+      if (!favoritos[k] || (f.at || 0) >= (favoritos[k].at || 0)) favoritos[k] = f;
+    }
+  }
+  out.favoritos = favoritos;
   const ids = new Set([...Object.values(local?.pastas || {}), ...Object.values(remoto?.pastas || {})].filter((e) => e && e.ref).map((e) => String(e.ref.id)));
   out.pastas = {};
   for (const id of ids) { const e = porCanal.get(id); out.pastas[keyOf(e.path)] = e; }
@@ -138,9 +147,9 @@ function mesclarIndices(base, local, remoto) {
   const meta = mesclarMeta(base?.meta, local?.meta, remoto?.meta);
   const nodes = [...out.values()];
   let igual = nodes.length === R.size && nodes.every((n) => assinatura(R.get(keyOf(n.path))) === assinatura(n));
-  if (igual) igual = JSON.stringify(meta.sync?.chats || {}) === JSON.stringify(remoto?.meta?.sync?.chats || {}) && JSON.stringify(meta.pastas || {}) === JSON.stringify(remoto?.meta?.pastas || {}) && JSON.stringify(meta.cifra || null) === JSON.stringify(remoto?.meta?.cifra || null);
+  if (igual) igual = JSON.stringify(meta.sync?.chats || {}) === JSON.stringify(remoto?.meta?.sync?.chats || {}) && JSON.stringify(meta.pastas || {}) === JSON.stringify(remoto?.meta?.pastas || {}) && JSON.stringify(meta.cifra || null) === JSON.stringify(remoto?.meta?.cifra || null) && JSON.stringify(meta.favoritos || {}) === JSON.stringify(remoto?.meta?.favoritos || {});
   return {
-    json: { app: 'xerife-teledisco', version: 1, rev: Math.max(local?.rev || 0, remoto?.rev || 0) + (igual ? 0 : 1), nodes, meta },
+    json: { app: 'top-sdd', compat: 'xerife-teledisco', version: 1, rev: Math.max(local?.rev || 0, remoto?.rev || 0) + (igual ? 0 : 1), nodes, meta },
     igualAoRemoto: igual,
   };
 }

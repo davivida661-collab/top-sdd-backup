@@ -12,14 +12,24 @@ const { Previas } = require('./previas');
 const { aplicarCTR, novoCifrador } = require('./cifra');
 const crypto = require('crypto');
 
-const CHANNEL_TITLE = 'Xerife TeleDisco';
+const CHANNEL_TITLE = 'TOP-SDD';
+const CHANNEL_TITLES_LEGADOS = ['TOP-SDD', 'Xerife TeleDisco'];
+// A marca e o nome do arquivo de índice antigos são mantidos de propósito:
+// é assim que o TOP-SDD encontra o canal e o índice de quem já usava o TeleDisco.
 const CHANNEL_MARK = '#teledisco-v1';
+const CHANNEL_MARK_NOVA = '#top-sdd-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
+const INDEX_FILE_NAMES = [INDEX_FILE_NAME, 'top-sdd-indice.json'];
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
-const PARALLEL = 4;
 const UP_PARTE = 512 * 1024;            // tamanho de cada pedaço enviado (máximo do Telegram)
 const UP_GRANDE = 10 * 1024 * 1024;     // acima disso o Telegram exige o envio "grande"
-const UP_PARALELO = 6;                  // pedaços enviados ao mesmo tempo
+// Perfis de velocidade (Opções): mais pedaços ao mesmo tempo = mais rápido,
+// mas também mais chance de o Telegram pedir para esperar (FLOOD_WAIT).
+const VELOCIDADES = {
+  equilibrado: { upload: 6, download: 4, previas: 3 },
+  turbo: { upload: 12, download: 8, previas: 6 },
+  maximo: { upload: 16, download: 12, previas: 8 },
+};
 
 /** Onde ficam os recursos (ícones) de um .exe/.dll: lê o cabeçalho PE do 1º trecho. */
 function regiaoIconesPE(buf) {
@@ -42,15 +52,15 @@ function regiaoIconesPE(buf) {
 }
 
 class TelegramStorage {
-  constructor({ apiId, apiHash, session, log, cacheDir }) {
+  constructor({ apiId, apiHash, session, log, cacheDir, velocidade }) {
     this.apiId = Number(apiId);
     this.apiHash = String(apiHash);
     this.log = log || (() => {});
     this.client = new TelegramClient(new StringSession(session || ''), this.apiId, this.apiHash, {
       connectionRetries: 10,
       autoReconnect: true,
-      deviceModel: 'Xerife TeleDisco',
-      appVersion: '0.10.0',
+      deviceModel: 'TOP-SDD',
+      appVersion: '1.0.0',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -63,6 +73,16 @@ class TelegramStorage {
     this._trabalhando = 0;
     this._regioes = new Map(); // chave -> Set(offsets) de ícones de .exe
     this.chave = null; // chave-mestra da criptografia (Opções), quando ligada/desbloqueada
+    this.setVelocidade(velocidade);
+  }
+
+  setVelocidade(v) {
+    const perfil = VELOCIDADES[v] || VELOCIDADES.equilibrado;
+    this.velocidade = VELOCIDADES[v] ? v : 'equilibrado';
+    this.uploadParalelo = perfil.upload;
+    this.downloadParalelo = perfil.download;
+    this.previasParalelo = perfil.previas;
+    return this.velocidade;
   }
 
   sessionString() { return this.client.session.save(); }
@@ -172,26 +192,40 @@ class TelegramStorage {
     if (saved && saved.id && saved.hash) {
       this.peer = new Api.InputPeerChannel({ channelId: bigInt(saved.id), accessHash: bigInt(saved.hash) });
       try {
-        await this.client.invoke(new Api.channels.GetChannels({ id: [new Api.InputChannel({ channelId: bigInt(saved.id), accessHash: bigInt(saved.hash) })] }));
-        return { ...saved, created: false };
+        const r = await this.client.invoke(new Api.channels.GetChannels({ id: [new Api.InputChannel({ channelId: bigInt(saved.id), accessHash: bigInt(saved.hash) })] }));
+        const atual = r.chats && r.chats[0];
+        let title = (atual && atual.title) || saved.title || CHANNEL_TITLE;
+        if (title !== CHANNEL_TITLE) { // rebrand: o canal antigo vira TOP-SDD, sem perder nada
+          try {
+            await this.client.invoke(new Api.channels.EditTitle({ channel: new Api.InputChannel({ channelId: bigInt(saved.id), accessHash: bigInt(saved.hash) }), title: CHANNEL_TITLE }));
+            this.log(`Canal "${title}" renomeado para "${CHANNEL_TITLE}".`);
+            title = CHANNEL_TITLE;
+          } catch {}
+        }
+        return { ...saved, title, created: false };
       } catch (e) { this.log('Canal salvo inválido, procurando...', e.message); this.peer = null; }
     }
     // procura nos diálogos um canal criado pelo app
-    for await (const d of this.client.iterDialogs({ limit: 500 })) {
+    for await (const d of this.client.iterDialogs({ limit: 2000 })) {
       const ent = d.entity;
-      if (ent instanceof Api.Channel && ent.creator && ent.title === CHANNEL_TITLE) {
+      if (ent instanceof Api.Channel && ent.creator && CHANNEL_TITLES_LEGADOS.includes(ent.title)) {
         try {
           const full = await this.client.invoke(new Api.channels.GetFullChannel({ channel: ent }));
-          if ((full.fullChat.about || '').includes(CHANNEL_MARK)) {
+          const about = full.fullChat.about || '';
+          if (about.includes(CHANNEL_MARK) || about.includes(CHANNEL_MARK_NOVA)) {
             this.peer = new Api.InputPeerChannel({ channelId: ent.id, accessHash: ent.accessHash });
-            return { id: ent.id.toString(), hash: ent.accessHash.toString(), title: ent.title, created: false };
+            let title = ent.title;
+            if (title !== CHANNEL_TITLE) {
+              try { await this.client.invoke(new Api.channels.EditTitle({ channel: ent, title: CHANNEL_TITLE })); title = CHANNEL_TITLE; } catch {}
+            }
+            return { id: ent.id.toString(), hash: ent.accessHash.toString(), title, created: false };
           }
         } catch {}
       }
     }
     const res = await this.client.invoke(new Api.channels.CreateChannel({
       title: CHANNEL_TITLE,
-      about: `Armazenamento da unidade Xerife TeleDisco. Não apague as mensagens daqui. ${CHANNEL_MARK}`,
+      about: `Armazenamento da unidade TOP-SDD. Não apague as mensagens daqui. ${CHANNEL_MARK_NOVA} ${CHANNEL_MARK}`,
       broadcast: true,
     }));
     const ch = res.chats.find((c) => c instanceof Api.Channel);
@@ -208,7 +242,7 @@ class TelegramStorage {
       file,
       caption: (caption || '').slice(0, 1000),
       forceDocument: true,
-      workers: 8,
+      workers: Math.min(16, (this.uploadParalelo || 6) + 2),
       progressCallback: onProgress ? (p) => onProgress(Number(p)) : undefined,
     });
     this._msgCache.set((ref ? `${ref.type}${ref.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
@@ -273,7 +307,7 @@ class TelegramStorage {
         return pendTam > UP_PARTE; // sem tamanho: o último pedaço fica para concluir()
       };
       while (pronto()) {
-        while (voando.size >= UP_PARALELO) await Promise.race(voando).catch(() => {});
+        while (voando.size >= (tg.uploadParalelo || 6)) await Promise.race(voando).catch(() => {});
         if (erro) throw erro;
         mandar(idx++, juntar(Math.min(UP_PARTE, pendTam)), totalConhecido);
       }
@@ -324,7 +358,7 @@ class TelegramStorage {
 
   async deleteMessages(ids, ref) {
     const list = [...new Set(ids)].filter((x) => Number.isInteger(x));
-    if (ref && ref.type !== 'channel') return; // só apaga nos canais do TeleDisco
+    if (ref && ref.type !== 'channel') return; // só apaga nos canais do TOP-SDD
     const canal = ref ? new Api.InputChannel({ channelId: bigInt(ref.id), accessHash: bigInt(ref.hash || 0) }) : this.peer;
     const pre = ref ? `channel${ref.id}` : 'tdc';
     for (let i = 0; i < list.length; i += 100) {
@@ -338,7 +372,7 @@ class TelegramStorage {
   async criarCanal(titulo) {
     const res = await this.client.invoke(new Api.channels.CreateChannel({
       title: String(titulo).slice(0, 128),
-      about: 'Pasta da unidade Xerife TeleDisco. O que você enviar aqui aparece na pasta do computador. #teledisco-pasta',
+      about: 'Pasta da unidade TOP-SDD. O que você enviar aqui aparece na pasta do computador. #top-sdd-pasta #teledisco-pasta',
       broadcast: true,
     }));
     const ch = res.chats.find((c) => c instanceof Api.Channel);
@@ -373,7 +407,7 @@ class TelegramStorage {
     }
   }
 
-  /** Canais privados (não grupos) criados por você, menos o canal principal do TeleDisco. */
+  /** Canais privados (não grupos) criados por você, menos o canal principal do TOP-SDD. */
   async meusCanais() {
     const principal = this.peer && this.peer.channelId ? this.peer.channelId.toString() : null;
     const lista = [];
@@ -395,7 +429,7 @@ class TelegramStorage {
   }
 
   // ---------- Leitura ----------
-  /** InputPeer de uma conversa (ref salvo no índice) ou o canal do TeleDisco. */
+  /** InputPeer de uma conversa (ref salvo no índice) ou o canal do TOP-SDD. */
   _peerDe(ref) {
     if (!ref) return this.peer;
     if (ref.type === 'self') return new Api.InputPeerSelf();
@@ -405,7 +439,7 @@ class TelegramStorage {
     throw new Error('Conversa desconhecida');
   }
 
-  /** Aceita o número da mensagem (canal do TeleDisco) ou a parte do índice {msgId, chat, thumb}. */
+  /** Aceita o número da mensagem (canal do TOP-SDD) ou a parte do índice {msgId, chat, thumb}. */
   async _message(part, fresh) {
     const ref = typeof part === 'object' ? part.chat : null;
     const msgId = typeof part === 'object' ? part.msgId : part;
@@ -506,7 +540,7 @@ class TelegramStorage {
     const RE = /\.(jpe?g|png|gif|webp|bmp|heic|tiff?|mp4|mkv|mov|avi|wmv|webm|m4v|3gp|mp3|m4a|flac|wav|ogg|opus|pdf|docx?|xlsx?|pptx?|exe|dll|epub|psd|zip|apk)$/i;
     const FIM = /\.(mp4|mov|m4v|3gp|mkv|webm|avi|pdf|docx|xlsx|pptx|epub|zip|apk)$/i; // índice/sumário no fim do arquivo
     const novos = [];
-    for (const f of arquivos.slice(0, 300)) {
+    for (const f of arquivos.slice(0, 1000)) {
       if (!RE.test(f.path) || !f.parts || !f.parts.length) continue;
       const pts = [{ part: f.parts[0], o: 0 }];
       const ult = f.parts[f.parts.length - 1];
@@ -519,7 +553,7 @@ class TelegramStorage {
       }
     }
     if (!novos.length) return;
-    this._filaPrev = novos.concat(this._filaPrev).slice(0, 600); // pasta aberta agora tem prioridade
+    this._filaPrev = novos.concat(this._filaPrev).slice(0, 2000); // pasta aberta agora tem prioridade
     this._aquecerMensagens(novos.map((x) => x.part)).catch(() => {}).finally(() => this._rodarFila());
   }
 
@@ -546,7 +580,7 @@ class TelegramStorage {
   }
 
   _rodarFila() {
-    while (this._trabalhando < 3 && this._filaPrev.length) {
+    while (this._trabalhando < (this.previasParalelo || 3) && this._filaPrev.length) {
       const x = this._filaPrev.shift();
       this._trabalhando++;
       (async () => {
@@ -573,14 +607,14 @@ class TelegramStorage {
     const pending = [];
     let next = 0;
     // O Windows lê só o começo de dezenas de arquivos para montar ícones/miniaturas: 1 pedaço por vez
-    // até ficar claro que é uma leitura contínua (cópia/vídeo), aí baixa 4 em paralelo.
+    // até ficar claro que é uma leitura contínua (cópia/vídeo), aí baixa vários em paralelo.
     let paralelo = 1, lidos = 0;
     const launch = () => { while (pending.length < paralelo && next < offsets.length) { const o = offsets[next++]; pending.push({ o, p: this._trecho(part, o, state) }); } };
     launch();
     while (pending.length) {
       const { o, p } = pending.shift();
       let buf = this._abrir(part, o, await p);
-      if (++lidos >= 2) paralelo = PARALLEL;
+      if (++lidos >= 2) paralelo = this.downloadParalelo || 4;
       launch();
       const s = Math.max(start - o, 0);
       const e = Math.min(end - o + 1, buf.length);
@@ -590,11 +624,11 @@ class TelegramStorage {
   }
 
   // ---------- Sincronização: conversas e mídia ----------
-  /** Mensagens Salvas + canais e grupos da conta (menos o canal do próprio TeleDisco). */
+  /** Mensagens Salvas + canais e grupos da conta (menos o canal do próprio TOP-SDD). */
   async listarConversas() {
     const meuCanal = this.peer && this.peer.channelId ? this.peer.channelId.toString() : null;
     const lista = [{ key: 'self', title: 'Mensagens Salvas', kind: 'salvas', ref: { type: 'self' }, criador: true }];
-    for await (const d of this.client.iterDialogs({ limit: 2000 })) {
+    for await (const d of this.client.iterDialogs({ limit: 5000 })) {
       const e = d.entity;
       if (e instanceof Api.Channel) {
         if (e.left || e.id.toString() === meuCanal) continue;
@@ -626,18 +660,18 @@ class TelegramStorage {
     const buf = Buffer.from(JSON.stringify(json));
     const envio = this.novoEnvio({ nome: INDEX_FILE_NAME, tamanho: buf.length });
     for (let o = 0; o < buf.length; o += UP_PARTE) await envio.escrever(buf.subarray(o, o + UP_PARTE));
-    const { msgId } = await envio.concluir(`${CHANNEL_MARK} índice rev ${json.rev}`);
+    const { msgId } = await envio.concluir(`${CHANNEL_MARK_NOVA} ${CHANNEL_MARK} índice rev ${json.rev}`);
     try { await this.client.invoke(new Api.messages.UpdatePinnedMessage({ peer: this.peer, id: msgId, silent: true })); } catch {}
     return msgId;
   }
 
   /** Procura o backup de índice mais recente no canal. Se for o mesmo de 'conhecido', não baixa. */
   async findLatestIndex(conhecido) {
-    const msgs = await this.client.getMessages(this.peer, { limit: 30, search: INDEX_FILE_NAME });
+    const msgs = await this.client.getMessages(this.peer, { limit: 100, search: 'indice.json' });
     let best = null;
     for (const m of msgs) {
       const name = m.media?.document?.attributes?.find((a) => a.fileName)?.fileName;
-      if (name !== INDEX_FILE_NAME) continue;
+      if (!INDEX_FILE_NAMES.includes(name)) continue;
       if (!best || m.id > best.id) best = m;
     }
     if (!best) return null;
@@ -692,4 +726,4 @@ function infoMidia(msg) {
   return { name, size: Number(doc.size), mime };
 }
 
-module.exports = { regiaoIconesPE, infoMidia, TelegramStorage, CHANNEL_TITLE, INDEX_FILE_NAME };
+module.exports = { regiaoIconesPE, infoMidia, TelegramStorage, CHANNEL_TITLE, INDEX_FILE_NAME, VELOCIDADES };

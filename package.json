@@ -1,20 +1,21 @@
 {
-  "name": "xerife-teledisco",
-  "version": "0.10.0",
-  "description": "Xerife TeleDisco - use o Telegram como uma unidade de disco ilimitada no Windows",
+  "name": "top-sdd",
+  "version": "1.0.0",
+  "description": "TOP-SDD - use o Telegram como uma unidade de disco gigante no Windows, com lixeira, versões, biblioteca e pastas inteligentes",
   "main": "main.js",
-  "author": "Xerife Tech",
+  "author": "Davi (baseado no Xerife TeleDisco, criado por Xerife Tech)",
   "license": "MIT",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-drive.js",
-    "dist": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js"
+    "test": "node test/test-top-sdd.js && node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-drive.js",
+    "dist": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js",
+    "test:unit": "node test/test-top-sdd.js && node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js"
   },
   "build": {
-    "appId": "tech.xerife.teledisco",
-    "productName": "Xerife TeleDisco",
-    "copyright": "Criado por Xerife Tech",
+    "appId": "com.davivida.top-sdd",
+    "productName": "TOP-SDD",
+    "copyright": "TOP-SDD - baseado no Xerife TeleDisco, criado por Xerife Tech",
     "files": [
       "main.js",
       "preload.js",
@@ -52,11 +53,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Xerife TeleDisco",
-      "artifactName": "Xerife-TeleDisco-${version}-instalador.${ext}"
+      "shortcutName": "TOP-SDD",
+      "artifactName": "TOP-SDD-${version}-instalador.${ext}"
     },
     "portable": {
-      "artifactName": "Xerife-TeleDisco-${version}-portatil.${ext}"
+      "artifactName": "TOP-SDD-${version}-portatil.${ext}"
     }
   },
   "dependencies": {

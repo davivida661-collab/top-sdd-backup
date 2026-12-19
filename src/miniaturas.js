@@ -13,7 +13,7 @@ const path = require('path');
 const os = require('os');
 
 const EXT = /\.(jpe?g|png|gif|webp|bmp|heic|tiff?|mp4|mkv|mov|avi|wmv|webm|m4v|3gp|mp3|m4a|flac|wma|pdf|docx|xlsx|pptx|exe|epub|psd|svg)$/i;
-const LOTE = 40;
+const LOTE = 100;
 const SEM_RESPOSTA = 3 * 60 * 1000; // arquivo travado: pula
 const VALIDADE = 30 * 24 * 3600 * 1000; // refaz depois de 30 dias (o Windows pode ter limpado o cache dele)
 
@@ -115,13 +115,13 @@ class Miniaturas {
     const novos = arquivos.filter((n) => n.type === 'file' && EXT.test(n.path) && !this.feitos.has(chave(n))).map((n) => n.path);
     if (!novos.length) return;
     const ja = new Set(novos);
-    this.prioridade = novos.concat(this.prioridade.filter((p) => !ja.has(p))).slice(0, 500);
+    this.prioridade = novos.concat(this.prioridade.filter((p) => !ja.has(p))).slice(0, 5000);
     if (!this.proc) { clearTimeout(this._t1); this._t1 = setTimeout(() => this._ciclo(), 3000); }
   }
 
   _candidatos() {
     const todos = [];
-    for (const n of this.index.nodes.values()) if (n.type === 'file' && n.size > 0 && EXT.test(n.path)) todos.push(n);
+    for (const n of this.index.nodes.values()) if (n.type === 'file' && n.size > 0 && EXT.test(n.path) && !/^\/TOP-SDD (Lixeira|Versões|Inteligente)(\/|$)/i.test(n.path)) todos.push(n);
     const pend = todos.filter((n) => !this.feitos.has(chave(n)));
     this._info = { feitos: todos.length - pend.length, total: todos.length };
     const porPath = new Map(pend.map((n) => [n.path, n]));

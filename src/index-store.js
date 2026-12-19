@@ -20,6 +20,20 @@ const baseOf = (p) => { const n = norm(p); return n.slice(n.lastIndexOf('/') + 1
 /** Identifica a mensagem de uma parte: "tdc:12" (canal principal), "c123:45" (canal), "self:9" (Mensagens Salvas)... */
 const tagParte = (pt) => (pt.chat ? (pt.chat.type === 'self' ? 'self' : (pt.chat.type === 'channel' ? 'c' : pt.chat.type === 'chat' ? 'g' : 'u') + pt.chat.id) + ':' + pt.msgId : 'tdc:' + pt.msgId);
 
+// Pastas reservadas do TOP-SDD. Elas vivem no índice, mas nunca viram canal
+// privado nem entram nas estatísticas principais como se fossem arquivos novos.
+const PASTA_LIXEIRA = '/TOP-SDD Lixeira';
+const PASTA_VERSOES = '/TOP-SDD Versões';
+const PASTA_INTELIGENTE = '/TOP-SDD Inteligente';
+const PASTAS_INTERNAS = [PASTA_LIXEIRA, PASTA_VERSOES, PASTA_INTELIGENTE];
+const topoDe = (p) => { const seg = norm(p).split('/')[1]; return seg ? '/' + seg : '/'; };
+const ehInterno = (p) => PASTAS_INTERNAS.some((r) => keyOf(topoDe(p)) === keyOf(r));
+const ehTopoInterno = (p) => PASTAS_INTERNAS.some((r) => keyOf(p) === keyOf(r));
+const carimbo = (t = Date.now()) => {
+  const d = new Date(t); const z = (n, w = 2) => String(n).padStart(w, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}-${z(d.getMinutes())}-${z(d.getSeconds())}-${z(d.getMilliseconds(), 3)}`;
+};
+
 class IndexStore {
   constructor(file) {
     this.file = file;
@@ -28,6 +42,8 @@ class IndexStore {
     this.rev = 0;
     this.onChange = null;
     this._saveTimer = null;
+    this._batch = 0;
+    this._batchDirty = false;
     this._reset();
   }
 
@@ -40,26 +56,33 @@ class IndexStore {
   }
 
   load() {
-    try {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      this.fromJSON(data);
-      return true;
-    } catch { return false; }
+    for (const f of [this.file, this.file + '.bak']) {
+      try {
+        const data = JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (!data || !Array.isArray(data.nodes)) continue;
+        this.fromJSON(data);
+        return true;
+      } catch {}
+    }
+    return false;
   }
 
   fromJSON(data) {
     this._reset();
     this.rev = data.rev || 0;
     this.meta = data.meta && typeof data.meta === 'object' ? data.meta : {};
-    const list = (data.nodes || []).slice().sort((a, b) => a.path.length - b.path.length);
+    const list = (data.nodes || []).filter((n) => n && typeof n.path === 'string' && (n.type === 'file' || n.type === 'dir'))
+      .slice().sort((a, b) => a.path.length - b.path.length);
     for (const n of list) {
       if (n.path === '/') continue;
+      n.path = norm(n.path);
+      if (n.type === 'file') { n.size = Math.max(0, Number(n.size) || 0); n.parts = Array.isArray(n.parts) ? n.parts : []; }
       this._insert(n);
     }
   }
 
   toJSON() {
-    return { app: 'xerife-teledisco', version: 1, rev: this.rev, savedAt: Date.now(), nodes: [...this.nodes.values()], meta: this.meta };
+    return { app: 'top-sdd', compat: 'xerife-teledisco', version: 1, rev: this.rev, savedAt: Date.now(), nodes: [...this.nodes.values()], meta: this.meta };
   }
 
   _insert(node) {
@@ -72,10 +95,21 @@ class IndexStore {
   }
 
   changed() {
+    if (this._batch > 0) { this._batchDirty = true; return; }
     this.rev++;
     clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => this.saveNow(), 500);
     if (this.onChange) this.onChange();
+  }
+
+  /** Agrupa muitas mudanças (sincronização/pastas inteligentes) num salvamento só. */
+  batch(fn) {
+    this._batch++;
+    try { return fn(); }
+    finally {
+      this._batch--;
+      if (this._batch === 0 && this._batchDirty) { this._batchDirty = false; this.changed(); }
+    }
   }
 
   saveNow() {
@@ -83,6 +117,8 @@ class IndexStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(this.toJSON()));
+    // Mantém a versão anterior como .bak: se faltar energia no meio, o load() recupera.
+    try { if (fs.existsSync(this.file)) fs.renameSync(this.file, this.file + '.bak'); } catch {}
     fs.renameSync(tmp, this.file);
   }
 
@@ -227,13 +263,70 @@ class IndexStore {
     return s;
   }
 
+  /** Caminho livre: "foto.jpg", "foto (2).jpg", ... */
+  caminhoLivre(p) {
+    const n = norm(p);
+    if (!this.get(n)) return n;
+    const ext = path.posix.extname(n);
+    const base = ext ? n.slice(0, n.length - ext.length) : n;
+    for (let i = 2; ; i++) { const c = `${base} (${i})${ext}`; if (!this.get(c)) return c; }
+  }
+
+  descendentes(p) {
+    const out = [];
+    const walk = (k) => {
+      for (const ck of this.children.get(k) || []) {
+        const nd = this.nodes.get(ck);
+        if (!nd) continue;
+        out.push(nd);
+        if (nd.type === 'dir') walk(ck);
+      }
+    };
+    walk(keyOf(p));
+    return out;
+  }
+
+  /** Move um arquivo/pasta para a lixeira (ou outra pasta interna), preservando o caminho original. */
+  arquivar(p, raiz = PASTA_LIXEIRA, quando = Date.now()) {
+    const n = norm(p);
+    if (!this.get(n)) throw Object.assign(new Error('Não encontrado'), { code: 'ENOENT' });
+    if (ehInterno(n)) throw Object.assign(new Error('Já está numa pasta interna do TOP-SDD'), { code: 'EINVAL' });
+    const destino = this.caminhoLivre(`${raiz}/${carimbo(quando)}${n}`);
+    this.mkdirp(parentOf(destino), true);
+    this.move(n, destino, false);
+    return destino;
+  }
+
   stats() {
-    let files = 0, dirs = 0, bytes = 0;
+    let files = 0, dirs = 0, bytes = 0, totalFiles = 0, totalDirs = 0;
+    const internas = {
+      lixeira: { files: 0, bytes: 0 },
+      versoes: { files: 0, bytes: 0 },
+      inteligente: { files: 0, bytes: 0 },
+    };
+    const unicas = new Map(); // tag da mensagem -> tamanho (cópias/versões não contam 2x no Telegram)
     for (const n of this.nodes.values()) {
-      if (n.type === 'file') { files++; bytes += n.size || 0; } else dirs++;
+      if (n.type === 'file') {
+        totalFiles++;
+        for (const pt of n.parts || []) if (!unicas.has(tagParte(pt))) unicas.set(tagParte(pt), Number(pt.size) || 0);
+        const topo = keyOf(topoDe(n.path));
+        if (topo === keyOf(PASTA_LIXEIRA)) { internas.lixeira.files++; internas.lixeira.bytes += n.size || 0; }
+        else if (topo === keyOf(PASTA_VERSOES)) { internas.versoes.files++; internas.versoes.bytes += n.size || 0; }
+        else if (topo === keyOf(PASTA_INTELIGENTE)) { internas.inteligente.files++; internas.inteligente.bytes += n.size || 0; }
+        else { files++; bytes += n.size || 0; }
+      } else {
+        totalDirs++;
+        if (!ehInterno(n.path)) dirs++;
+      }
     }
-    return { files, dirs: dirs - 1, bytes };
+    let totalBytes = 0;
+    for (const v of unicas.values()) totalBytes += v;
+    return {
+      files, dirs: Math.max(0, dirs - 1), bytes,
+      totalFiles, totalDirs: Math.max(0, totalDirs - 1), totalBytes,
+      ...internas,
+    };
   }
 }
 
-module.exports = { IndexStore, norm, keyOf, parentOf, baseOf, tagParte };
+module.exports = { IndexStore, norm, keyOf, parentOf, baseOf, tagParte, topoDe, ehInterno, ehTopoInterno, carimbo, PASTA_LIXEIRA, PASTA_VERSOES, PASTA_INTELIGENTE, PASTAS_INTERNAS };

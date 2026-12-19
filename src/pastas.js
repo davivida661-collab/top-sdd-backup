@@ -9,7 +9,7 @@
 //    (proteção contra perda). Dá para trazer de volta na aba Sincronizar.
 // Tudo fica no índice (meta.pastas), então os outros computadores recebem junto.
 const path = require('path');
-const { keyOf, parentOf, baseOf, norm } = require('./index-store');
+const { keyOf, parentOf, baseOf, norm, ehTopoInterno } = require('./index-store');
 const { nomeSeguro, chaveDaParte, PASTA_RAIZ } = require('./sync');
 
 const ESPERA_LEGENDA = 10 * 60 * 1000; // arquivos enviados pela unidade de outro PC: espera o índice dele chegar
@@ -36,14 +36,14 @@ class Pastas {
     const seg = n.split('/')[1];
     if (!seg) return null;
     const t = '/' + seg;
-    if (keyOf(t) === keyOf(PASTA_RAIZ)) return null;
+    if (keyOf(t) === keyOf(PASTA_RAIZ) || ehTopoInterno(t)) return null;
     return t;
   }
 
   entrada(top) { return top ? this.mapa()[keyOf(top)] || null : null; }
   porCanal(id) { return Object.values(this.mapa()).find((x) => x.ref && String(x.ref.id) === String(id)) || null; }
 
-  /** Canal onde guardar um arquivo novo em p (null = canal principal do TeleDisco). Cria o canal se precisar. */
+  /** Canal onde guardar um arquivo novo em p (null = canal principal do TOP-SDD). Cria o canal se precisar. */
   async canalPara(p) {
     const top = this.topo(p);
     if (!top || norm(p) === top) return null;
@@ -175,6 +175,7 @@ class Pastas {
     const vistos = new Set();
     for (const c of canais) {
       vistos.add(String(c.id));
+      if (c.title === 'TOP-SDD' || c.title === 'Xerife TeleDisco') continue; // canal principal, nunca vira pasta
       const e = this.porCanal(c.id);
       if (e) {
         if (e.off || c.title === e.title) continue;
@@ -298,11 +299,16 @@ class Pastas {
   }
 
   lista() {
-    return Object.entries(this.mapa()).map(([k, e]) => {
-      let arquivos = 0;
-      if (!e.off) for (const n of this.index.nodes.values()) if (n.type === 'file' && keyOf(n.path).startsWith(k + '/')) arquivos++;
-      return { chave: k, path: e.path, title: e.title, off: !!e.off, apagado: !!e.apagado, arquivos };
-    }).sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
+    const contagem = new Map();
+    for (const n of this.index.nodes.values()) {
+      if (n.type !== 'file') continue;
+      const topo = this.topo(n.path);
+      if (topo) contagem.set(keyOf(topo), (contagem.get(keyOf(topo)) || 0) + 1);
+    }
+    return Object.entries(this.mapa()).map(([k, e]) => ({
+      chave: k, path: e.path, title: e.title, off: !!e.off, apagado: !!e.apagado,
+      arquivos: e.off ? 0 : (contagem.get(k) || 0),
+    })).sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
   }
 }
 

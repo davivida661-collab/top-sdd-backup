@@ -11,10 +11,28 @@ const YT_URL = 'https://www.youtube.com/@xerifetech';
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
-// Versão portátil: guarda tudo ao lado do .exe
+// Versão portátil: guarda tudo ao lado do .exe.
+// Migração TeleDisco -> TOP-SDD: reaproveita login, índice e chave do app antigo.
 const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
-const dataDir = portableDir ? path.join(portableDir, 'TeleDisco-dados') : path.join(app.getPath('userData'), 'dados');
+let dataDir = portableDir ? path.join(portableDir, 'TOP-SDD-dados') : path.join(app.getPath('userData'), 'dados');
+if (portableDir) {
+  const legado = path.join(portableDir, 'TeleDisco-dados');
+  if (!fs.existsSync(dataDir) && fs.existsSync(legado)) {
+    try { fs.renameSync(legado, dataDir); } catch { dataDir = legado; }
+  }
+}
 fs.mkdirSync(dataDir, { recursive: true });
+if (!portableDir && !fs.existsSync(path.join(dataDir, 'config.json')) && !fs.existsSync(path.join(dataDir, 'indice.json'))) {
+  const appData = app.getPath('appData');
+  for (const nome of ['xerife-teledisco', 'Xerife TeleDisco', 'TeleDisco', 'top-sdd']) {
+    const legado = path.join(appData, nome, 'dados');
+    if (path.resolve(legado) === path.resolve(dataDir) || !fs.existsSync(legado)) continue;
+    for (const f of ['config.json', 'config.json.bak', 'indice.json', 'indice.json.bak', 'indice-base.json', 'chave-local.bin']) {
+      try { if (fs.existsSync(path.join(legado, f))) fs.copyFileSync(path.join(legado, f), path.join(dataDir, f)); } catch {}
+    }
+    break;
+  }
+}
 const configFile = path.join(dataDir, 'config.json');
 const rclonePath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone.exe') : path.join(__dirname, 'vendor', 'rclone.exe');
 const iconPath = path.join(__dirname, 'assets', 'icon.ico');
@@ -106,9 +124,9 @@ function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1040, height: 700, minWidth: 760, minHeight: 540,
+    width: 1180, height: 760, minWidth: 760, minHeight: 540,
     backgroundColor: '#070b12',
-    title: 'Xerife TeleDisco',
+    title: 'TOP-SDD',
     icon: iconPath,
     autoHideMenuBar: true,
     show: !process.argv.includes('--oculto'),
@@ -117,9 +135,9 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  if (process.env.TELEDISCO_SHOT && !app.isPackaged) { // teste: salva print da janela e fecha
+  if ((process.env.TOP_SDD_SHOT || process.env.TELEDISCO_SHOT) && !app.isPackaged) { // teste: salva print da janela e fecha
     win.webContents.on('did-finish-load', () => setTimeout(async () => {
-      fs.writeFileSync(process.env.TELEDISCO_SHOT, (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(process.env.TOP_SDD_SHOT || process.env.TELEDISCO_SHOT, (await win.webContents.capturePage()).toPNG());
       quitting = true; app.exit(0);
     }, 2500));
   }
@@ -128,19 +146,18 @@ function createWindow() {
     e.preventDefault();
     win.hide();
     if (!config.trayHintShown && tray) {
-      tray.displayBalloon({ title: 'Xerife TeleDisco', content: 'Continua rodando aqui na bandeja. A unidade segue montada.', iconType: 'info' });
+      tray.displayBalloon({ title: 'TOP-SDD', content: 'Continua rodando aqui na bandeja. A unidade segue montada.', iconType: 'info' });
       config.trayHintShown = true; saveConfig(config);
     }
-    if (!config.ytOpened) { config.ytOpened = true; saveConfig(config); shell.openExternal(YT_URL); }
-  });
+      });
 }
 
 function updateTray(state) {
   if (!tray) return;
   const m = state && state.mounted;
-  tray.setToolTip(m ? `Xerife TeleDisco — unidade ${m.letter}: montada` : 'Xerife TeleDisco');
+  tray.setToolTip(m ? `TOP-SDD — unidade ${m.letter}: montada` : 'TOP-SDD');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Abrir Xerife TeleDisco', click: () => { win.show(); win.focus(); } },
+    { label: 'Abrir TOP-SDD', click: () => { win.show(); win.focus(); } },
     m ? { label: `Abrir unidade ${m.letter}:`, click: () => shell.openPath(`${m.letter}:\\`) } : { label: 'Montar unidade', enabled: state && state.status === 'conectado', click: () => doMount() },
     m ? { label: 'Desmontar', click: () => engine.unmount() } : { type: 'separator' },
     { type: 'separator' },
@@ -192,7 +209,7 @@ async function quitApp() {
 }
 
 app.whenReady().then(async () => {
-  app.setAppUserModelId('tech.xerife.teledisco');
+  app.setAppUserModelId('com.davivida.top-sdd');
   config = loadConfig();
   engine = new Engine({
     dataDir, rclonePath, config,
@@ -230,7 +247,7 @@ function traduz(e) {
     PHONE_CODE_INVALID: 'Código incorreto.',
     PHONE_CODE_EXPIRED: 'Código expirou. Peça outro.',
     PASSWORD_HASH_INVALID: 'Senha de verificação em duas etapas incorreta.',
-    API_ID_INVALID: 'Esta cópia do TeleDisco está com a chave do app inválida. Baixe a versão mais nova.',
+    API_ID_INVALID: 'Esta cópia do TOP-SDD está com a chave do app inválida. Baixe a versão mais nova.',
     FLOOD_WAIT: 'Muitas tentativas. Aguarde alguns minutos.',
     PHONE_NUMBER_BANNED: 'Esse número está banido pelo Telegram.',
   };
@@ -263,6 +280,31 @@ ipcMain.handle('salvarSync', wrap((o) => engine.salvarSync(o)));
 ipcMain.handle('sincronizar', wrap(() => { engine.sincronizar().catch((e) => send('erro', traduz(e))); return true; }));
 ipcMain.handle('buscarMudancas', wrap(() => engine.buscarMudancas()));
 ipcMain.handle('reativarPasta', wrap((k) => engine.reativarPasta(k)));
+ipcMain.handle('biblioteca', wrap(() => engine.biblioteca()));
+ipcMain.handle('buscarBiblioteca', wrap((o) => engine.buscarBiblioteca(o)));
+ipcMain.handle('alternarFavorito', wrap((p) => engine.alternarFavorito(p)));
+ipcMain.handle('reconstruirInteligente', wrap(() => engine.reconstruirInteligente()));
+ipcMain.handle('esvaziarInterna', wrap((tipo) => engine.esvaziarInterna(tipo)));
+ipcMain.handle('abrirArquivo', wrap(async (p) => {
+  if (!engine.mounter.letter) throw new Error('Monte a unidade primeiro.');
+  const limpo = String(p || '').replace(/\\/g, '/');
+  if (!limpo.startsWith('/') || limpo.split('/').includes('..')) throw new Error('Caminho inválido.');
+  const destino = engine.mounter.letter + ':' + limpo.replace(/\//g, '\\');
+  const erro = await shell.openPath(destino);
+  if (erro) throw new Error(erro);
+  return true;
+}));
+ipcMain.handle('exportarCatalogo', wrap(async (formato) => {
+  const json = String(formato).toLowerCase() === 'json';
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Exportar catálogo do TOP-SDD',
+    defaultPath: json ? 'top-sdd-catalogo.json' : 'top-sdd-catalogo.csv',
+    filters: [{ name: json ? 'JSON' : 'CSV', extensions: [json ? 'json' : 'csv'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, engine.catalogo(json ? 'json' : 'csv'), 'utf8');
+  return r.filePath;
+}));
 ipcMain.handle('sair', wrap(async () => { await engine.logout(); }));
 ipcMain.handle('abrirLink', wrap((which) => shell.openExternal(which === 'tg' ? 'https://t.me/xerifetech' : YT_URL)));
 ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
@@ -272,6 +314,10 @@ ipcMain.handle('opcoes', wrap(() => ({
   cacheSizeGB: config.cacheSizeGB || 10,
   miniaturas: config.miniaturas !== false,
   modoEnvio: config.modoEnvio === 'cache' ? 'cache' : 'direto',
+  lixeira: config.lixeira !== false,
+  versoes: config.versoes !== false,
+  velocidade: ['turbo', 'maximo'].includes(config.velocidade) ? config.velocidade : 'equilibrado',
+  parteGB: engine._parteGB(),
   cachePreviasMB: engine._limitePrevias(),
   pastaCache: engine._pastaCache(),
   pastaCachePadrao: !config.pastaCache,
@@ -283,7 +329,7 @@ ipcMain.handle('salvarOpcoes', wrap(async (o) => {
   if ('miniaturas' in o) engine.setMiniaturas(o.miniaturas);
   if ('autoStart' in o) app.setLoginItemSettings({ openAtLogin: !!o.autoStart, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--oculto'] });
   saveConfig(config);
-  const remontar = engine.setOpcoesCache({ modoEnvio: o.modoEnvio, cachePreviasMB: o.cachePreviasMB, pastaCache: o.pastaCache });
+  const remontar = engine.setOpcoesCache({ modoEnvio: o.modoEnvio, cachePreviasMB: o.cachePreviasMB, pastaCache: o.pastaCache, lixeira: o.lixeira, versoes: o.versoes, velocidade: o.velocidade, parteGB: o.parteGB });
   if (remontar) {
     const ocupado = engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando');
     if (ocupado) return { remontar: 'depois' };
@@ -295,11 +341,11 @@ ipcMain.handle('salvarOpcoes', wrap(async (o) => {
   return true;
 }));
 ipcMain.handle('escolherPastaCache', wrap(async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Pasta do cache do TeleDisco', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
+  const r = await dialog.showOpenDialog(win, { title: 'Pasta do cache do TOP-SDD', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
   if (r.canceled || !r.filePaths[0]) return null;
   const p = r.filePaths[0];
-  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('O cache não pode ficar dentro da própria unidade do TeleDisco.');
-  return path.join(p, 'TeleDisco-cache');
+  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('O cache não pode ficar dentro da própria unidade do TOP-SDD.');
+  return path.join(p, 'TOP-SDD-cache');
 }));
 ipcMain.handle('cifraLigar', wrap((senha) => engine.ligarCifra(senha)));
 ipcMain.handle('cifraDesligar', wrap(() => engine.desligarCifra()));

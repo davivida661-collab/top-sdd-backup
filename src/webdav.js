@@ -5,10 +5,10 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { norm, parentOf, baseOf, tagParte: tagMsg } = require('./index-store');
+const { norm, parentOf, baseOf, tagParte: tagMsg, ehInterno, ehTopoInterno, carimbo, PASTA_LIXEIRA, PASTA_VERSOES } = require('./index-store');
 
 const PART_SIZE = 1900 * 1024 * 1024; // abaixo do limite de 2 GB por arquivo do Telegram
-const FAKE_TOTAL = 1024 ** 5; // 1 PB: o Windows mostra a unidade como "infinita"
+const FAKE_TOTAL = 1024 ** 6; // 1 EB (1024x o 1 PB antigo): o Windows mostra a unidade como "infinita"
 
 const esc = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
 const hrefOf = (p, isDir) => {
@@ -16,7 +16,20 @@ const hrefOf = (p, isDir) => {
   return isDir && !enc.endsWith('/') ? enc + '/' : enc;
 };
 
-const MIME = { '.txt': 'text/plain', '.html': 'text/html', '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.mp3': 'audio/mpeg', '.pdf': 'application/pdf', '.zip': 'application/zip' };
+const MIME = {
+  '.txt': 'text/plain', '.md': 'text/markdown', '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css',
+  '.js': 'text/javascript', '.json': 'application/json', '.xml': 'application/xml', '.csv': 'text/csv',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.avif': 'image/avif', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime',
+  '.webm': 'video/webm', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/opus',
+  '.pdf': 'application/pdf', '.zip': 'application/zip', '.rar': 'application/vnd.rar', '.7z': 'application/x-7z-compressed',
+  '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.epub': 'application/epub+zip', '.apk': 'application/vnd.android.package-archive', '.iso': 'application/x-iso9660-image',
+};
 
 const tagParte = (x) => (x.chat ? `${x.chat.type[0]}${x.chat.id || ''}.${x.msgId}` : x.msgId);
 
@@ -28,7 +41,7 @@ class DriveServer {
    * @param {string} [o.tmpDir] (não usado: o envio é direto, sem arquivo temporário)
    * @param {string} [o.token]  token Bearer exigido (rclone envia)
    */
-  constructor({ index, storage, tmpDir, token, log, onActivity, ganchos }) {
+  constructor({ index, storage, tmpDir, token, log, onActivity, ganchos, partSize, lixeira, versoes }) {
     this.index = index;
     this.ganchos = ganchos || {}; // canalPara, aoCriarPasta, aoMover, antesDeApagar (pastas = canais)
     this.storage = storage;
@@ -38,6 +51,9 @@ class DriveServer {
     this.server = null;
     this.port = 0;
     this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
+    this.partSize = Math.max(1, Number(partSize) || PART_SIZE);
+    this.lixeira = lixeira !== false;   // apagar vai para /TOP-SDD Lixeira (dá para recuperar)
+    this.versoes = versoes !== false;   // substituir guarda a versão anterior em /TOP-SDD Versões
     this.active = new Map(); // id -> {type, name, done, total}
   }
 
@@ -80,8 +96,9 @@ class DriveServer {
 
   async _handle(req, res) {
     if (this.token) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${this.token}`) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
+      const auth = Buffer.from(req.headers.authorization || '');
+      const esperado = Buffer.from(`Bearer ${this.token}`);
+      if (auth.length !== esperado.length || !crypto.timingSafeEqual(auth, esperado)) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
     }
     const p = this._pathOf(req);
     res.setHeader('DAV', '1,2');
@@ -103,21 +120,31 @@ class DriveServer {
     }
   }
 
-  _readBody(req) {
-    return new Promise((resolve) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => resolve(Buffer.concat(ch).toString('utf8'))); });
+  _readBody(req, limite = 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+      const ch = []; let total = 0;
+      req.on('data', (c) => {
+        total += c.length;
+        if (total > limite) { reject(Object.assign(new Error('Pedido grande demais'), { code: 'EINVAL' })); req.destroy(); return; }
+        ch.push(c);
+      });
+      req.on('end', () => resolve(Buffer.concat(ch).toString('utf8')));
+      req.on('error', reject);
+    });
   }
 
   _propXml(node) {
     const isDir = node.type === 'dir';
     const mtime = new Date(node.mtime || Date.now()).toUTCString();
     const ctime = new Date(node.ctime || node.mtime || Date.now()).toISOString();
-    const name = node.path === '/' ? 'TeleDisco' : baseOf(node.path);
+    const name = node.path === '/' ? 'TOP-SDD' : baseOf(node.path);
     let props = `<D:displayname>${esc(name)}</D:displayname><D:getlastmodified>${mtime}</D:getlastmodified><D:creationdate>${ctime}</D:creationdate>`;
     if (isDir) {
       props += '<D:resourcetype><D:collection/></D:resourcetype>';
       if (node.path === '/') {
-        const used = this.index.stats().bytes;
-        props += `<D:quota-used-bytes>${used}</D:quota-used-bytes><D:quota-available-bytes>${FAKE_TOTAL - used}</D:quota-available-bytes>`;
+        const st = this.index.stats();
+        const used = st.totalBytes ?? st.bytes;
+        props += `<D:quota-used-bytes>${used}</D:quota-used-bytes><D:quota-available-bytes>${Math.max(0, FAKE_TOTAL - used)}</D:quota-available-bytes>`;
       }
     } else {
       const ext = path.extname(node.path).toLowerCase();
@@ -131,11 +158,11 @@ class DriveServer {
     await this._readBody(req);
     const node = this.index.get(p);
     if (!node) { res.writeHead(404); return res.end(); }
-    const depth = req.headers.depth === '0' ? 0 : 1;
+    const depth = req.headers.depth === '0' ? 0 : (String(req.headers.depth || '').toLowerCase() === 'infinity' ? Infinity : 1);
     let xml = '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">';
     xml += this._propXml(node);
     if (depth > 0 && node.type === 'dir') {
-      const filhos = this.index.list(p);
+      const filhos = depth === Infinity ? this.index.descendentes(p) : this.index.list(p);
       for (const c of filhos) xml += this._propXml(c);
       if (this.ganchos.aoListar) { try { this.ganchos.aoListar(filhos.filter((c) => c.type === 'file')); } catch {} }
     }
@@ -221,16 +248,16 @@ class DriveServer {
   async _put(req, res, p) {
     if (p === '/') { res.writeHead(405); return res.end(); }
     const parent = this.index.get(parentOf(p));
-    if (!parent || parent.type !== 'dir') { await this._readBody(req); res.writeHead(409); return res.end('Pasta pai não existe'); }
+    if (!parent || parent.type !== 'dir') { await this._readBody(req, Infinity); res.writeHead(409); return res.end('Pasta pai não existe'); }
     const existing = this.index.get(p);
-    if (existing && existing.type === 'dir') { await this._readBody(req); res.writeHead(405); return res.end(); }
+    if (existing && existing.type === 'dir') { await this._readBody(req, Infinity); res.writeHead(405); return res.end(); }
 
     // Envio direto: o que chega da unidade vai na hora para o Telegram, sem passar por arquivo no disco.
     // Arquivos acima de 1,9 GB viram várias mensagens (limite de 2 GB por arquivo do Telegram).
     const name = baseOf(p);
     const cl = req.headers['content-length'];
     const total = cl !== undefined && /^\d+$/.test(cl) ? Number(cl) : null;
-    const nPartes = total !== null ? Math.max(1, Math.ceil(total / PART_SIZE)) : null;
+    const nPartes = total !== null ? Math.max(1, Math.ceil(total / this.partSize)) : null;
     const chave = this.ganchos.chaveCifra ? this.ganchos.chaveCifra() : null;
     const parts = [];
     const t = this._track('enviando', name, total || 0);
@@ -239,15 +266,15 @@ class DriveServer {
       ref = this.ganchos.canalPara ? await this.ganchos.canalPara(p) : null;
       const abrir = () => {
         const i = parts.length;
-        const tam = total !== null ? Math.min(PART_SIZE, total - i * PART_SIZE) : null;
+        const tam = total !== null ? Math.min(this.partSize, total - i * this.partSize) : null;
         const multi = nPartes === null ? null : nPartes > 1;
-        const nomeTg = chave ? `${crypto.randomBytes(8).toString('hex')}.tdc` : (multi || (multi === null && i > 0) ? `${name}.parte${String(i + 1).padStart(3, '0')}` : name);
+        const nomeTg = chave ? `${crypto.randomBytes(8).toString('hex')}.sdd` : (multi || (multi === null && i > 0) ? `${name}.parte${String(i + 1).padStart(3, '0')}` : name);
         envio = this.storage.novoEnvio({ nome: nomeTg, tamanho: tam, ref, cifrar: chave, onProgress: (n) => { t.done = enviadoAntes + n; if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); } } });
         noEnvio = 0;
       };
       const fechar = async () => {
         const i = parts.length;
-        const caption = chave ? '🔒 Xerife TeleDisco (arquivo cifrado)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (parte ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
+        const caption = chave ? '🔒 TOP-SDD (arquivo cifrado)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (parte ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
         const r = await envio.concluir(caption);
         enviadoAntes += r.size;
         const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, dono: true } : { msgId: r.msgId, size: r.size };
@@ -260,11 +287,11 @@ class DriveServer {
       for await (let chunk of req) {
         while (chunk.length) {
           if (!envio) abrir();
-          const take = Math.min(chunk.length, PART_SIZE - noEnvio);
+          const take = Math.min(chunk.length, this.partSize - noEnvio);
           await envio.escrever(chunk.subarray(0, take));
           noEnvio += take;
           chunk = chunk.subarray(take);
-          if (noEnvio >= PART_SIZE) await fechar();
+          if (noEnvio >= this.partSize) await fechar();
         }
       }
       if (fim || req.aborted) throw new Error('Envio cancelado');
@@ -280,8 +307,16 @@ class DriveServer {
     }
     this._untrack(t);
 
-    // grava no índice e apaga a versão antiga (se ninguém mais usa)
+    // grava no índice; a versão anterior vai para /TOP-SDD Versões (ou é apagada se ninguém mais usa)
     const size = parts.reduce((a, x) => a + x.size, 0);
+    if (this.versoes && existing && existing.type === 'file' && (existing.size || 0) > 0 && (existing.parts || []).length && !ehInterno(p)) {
+      try {
+        const destino = this.index.caminhoLivre(`${PASTA_VERSOES}${p}/${carimbo()} - ${name}`);
+        this.index.mkdirp(parentOf(destino), true);
+        this.index.putFile(destino, { size: existing.size, parts: JSON.parse(JSON.stringify(existing.parts)), mtime: existing.mtime || Date.now() });
+        this.log(`Versão anterior guardada em ${destino}`);
+      } catch (e) { this.log('Não consegui guardar a versão anterior:', e.message); }
+    }
     const old = this.index.putFile(p, { size, parts });
     const seg = Math.max((Date.now() - t.started) / 1000, 0.1);
     this.log(`Enviado ao Telegram: ${p} (${(size / 1048576).toFixed(1).replace('.', ',')} MB em ${Math.round(seg)} s${chave ? ', cifrado' : ''})`);
@@ -298,7 +333,7 @@ class DriveServer {
     if (!parts || !parts.length) return;
     if (carencia) { const t = setTimeout(() => this._deleteOrphans(parts).catch(() => {}), carencia); if (t.unref) t.unref(); return; }
     const used = this.index.usedTags();
-    // apaga só mensagens dos canais do TeleDisco (principal e pastas); conversas importadas nunca são apagadas
+    // apaga só mensagens dos canais do TOP-SDD (principal e pastas); conversas importadas nunca são apagadas
     const grupos = new Map();
     for (const x of parts) {
       if (x.chat && !x.dono) continue;
@@ -313,7 +348,16 @@ class DriveServer {
   }
 
   async _delete(req, res, p) {
+    if (!this.index.get(p)) { res.writeHead(204); return res.end(); } // apagar de novo não é erro
     const manter = this.ganchos.antesDeApagar ? this.ganchos.antesDeApagar(p) : false;
+    // Lixeira: fora das pastas internas e das pastas-canal (que já são preservadas),
+    // apagar só move para /TOP-SDD Lixeira. Apagar dentro dela é definitivo.
+    if (this.lixeira && !manter && !ehInterno(p) && !ehTopoInterno(p)) {
+      const destino = this.index.arquivar(p, PASTA_LIXEIRA);
+      this.log(`Movido para a lixeira: ${p} -> ${destino}`);
+      res.writeHead(204);
+      return res.end();
+    }
     const removed = this.index.remove(p);
     if (!manter) await this._deleteOrphans(removed);
     res.writeHead(204);
@@ -358,4 +402,4 @@ class DriveServer {
   }
 }
 
-module.exports = { DriveServer, PART_SIZE };
+module.exports = { DriveServer, PART_SIZE, FAKE_TOTAL, CAPACIDADE: FAKE_TOTAL };

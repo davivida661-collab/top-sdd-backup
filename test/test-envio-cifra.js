@@ -139,7 +139,7 @@ function get(port, p, range) {
   m = reg.msgs.get(n.parts[0].msgId);
   assert.ok(n.parts[0].cx, 'parte marcada como cifrada');
   assert.ok(!m.dados.equals(segredo) && !m.dados.includes(Buffer.from('segredo')), 'o Telegram recebeu bytes embaralhados');
-  assert.ok(/^[0-9a-f]{16}\.tdc$/.test(m.nome) && !m.legenda.includes('segredo') && m.legenda.startsWith('🔒'), 'nome e legenda no Telegram não revelam o arquivo');
+  assert.ok(/^[0-9a-f]{16}\.sdd$/.test(m.nome) && !m.legenda.includes('segredo') && m.legenda.startsWith('🔒'), 'nome e legenda no Telegram não revelam o arquivo');
   let r = await get(port, '/Pasta/segredo.pdf');
   assert.ok(r.status === 200 && r.body.equals(segredo), 'abre normal pela unidade');
   r = await get(port, '/Pasta/segredo.pdf', 'bytes=7340039-7400000');
