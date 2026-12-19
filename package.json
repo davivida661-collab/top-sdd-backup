@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node test/test-top-sdd.js && node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-drive.js",
-    "dist": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js",
+    "dist": "node build/limpar-dist.js && electron-builder --win nsis portable --publish never && node build/limpar-dist.js",
     "test:unit": "node test/test-top-sdd.js && node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js"
   },
   "build": {
