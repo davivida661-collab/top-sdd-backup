@@ -91,4 +91,4 @@ Regra importante: nunca use `fs.*Sync` em letras de unidade no processo principa
 
 Cada pessoa usa a própria conta, sem servidor do TOP-SDD no meio e sem telemetria. Segredos ficam cifrados pelo Windows quando possível. Criptografia de arquivos é opcional; sem a senha, arquivos cifrados não são recuperáveis. Respeite os termos do Telegram.
 
-O **TOP-SDD** é baseado no **Xerife TeleDisco**, criado por **Xerife Tech** ([youtube.com/@xerifetech](https://www.youtube.com/@xerifetech)). Veja [LICENCA.txt](LICENCA.txt). Usa Electron, GramJS, rclone e WinFsp. Não é afiliado ao Telegram.
+O **TOP-SDD** é baseado no **Xerife TeleDisco**, criado por **Xerife Tech**. Veja o arquivo LICENCA.txt. Usa Electron, GramJS, rclone e WinFsp. Não é afiliado ao Telegram.
