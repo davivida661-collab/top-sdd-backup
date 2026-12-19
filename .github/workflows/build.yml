@@ -1,0 +1,72 @@
+name: Compilar TOP-SDD (Windows)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Instalador + portátil
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Baixar rclone e WinFsp oficiais para vendor/
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          Invoke-WebRequest 'https://downloads.rclone.org/rclone-current-windows-amd64.zip' -OutFile "$env:RUNNER_TEMP\rclone.zip"
+          Expand-Archive "$env:RUNNER_TEMP\rclone.zip" -DestinationPath "$env:RUNNER_TEMP\rclone" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\rclone" -Recurse -Filter rclone.exe | Select-Object -First 1
+          if (-not $exe) { throw 'rclone.exe não encontrado no zip oficial' }
+          Copy-Item $exe.FullName 'vendor\rclone.exe' -Force
+          & 'vendor\rclone.exe' version
+
+          Invoke-WebRequest 'https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi' -OutFile 'vendor\winfsp.msi'
+          $hash = (Get-FileHash 'vendor\winfsp.msi' -Algorithm SHA256).Hash
+          if ($hash -ne '073A70E00F77423E34BED98B86E600DEF93393BA5822204FAC57A29324DB9F7A') {
+            throw "SHA256 do WinFsp não confere: $hash"
+          }
+          Get-ChildItem vendor | Format-Table Name, Length
+
+      - name: Embutir chave do Telegram (secrets opcionais)
+        shell: pwsh
+        env:
+          TOP_SDD_API_ID: ${{ secrets.TOP_SDD_API_ID }}
+          TOP_SDD_API_HASH: ${{ secrets.TOP_SDD_API_HASH }}
+        run: |
+          if ($env:TOP_SDD_API_ID -and $env:TOP_SDD_API_HASH) {
+            node build/definir-chave.js $env:TOP_SDD_API_ID $env:TOP_SDD_API_HASH
+            Write-Host 'Chave do Telegram embutida a partir dos secrets.'
+          } else {
+            Write-Host '::warning::Secrets TOP_SDD_API_ID/TOP_SDD_API_HASH não definidos: o .exe compila, mas o login no Telegram vai pedir a chave do app.'
+          }
+
+      - run: npm ci
+
+      - run: npm run test:unit
+
+      - name: Compilar instalador e portátil
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run dist
+          Get-ChildItem dist -Filter *.exe | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TOP-SDD-windows
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
